@@ -1,9 +1,9 @@
 {
   "managedBy": "authority",
-  "version": "1.6.8",
+  "version": "1.6.9",
   "platform": "linux",
   "arch": "arm64",
   "binaryName": "authority-core",
-  "binarySha256": "80d799aeeb6adefc547a04ccf9ba0e6ca4574016ada7a9ae8649ea3ebd736be9",
-  "builtAt": "2026-07-31T21:33:16.616Z"
+  "binarySha256": "8ef751487049df0e4de4cdb702dae49b801a4a001ee4a28e1afe9d5e36203980",
+  "builtAt": "2026-12-27T14:16:42.279Z"
 }

@@ -2111,7 +2111,9 @@ __webpack_require__.r(__webpack_exports__);
 /* harmony import */ var node_path__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(/*! node:path */ "node:path");
 /* harmony import */ var node_path__WEBPACK_IMPORTED_MODULE_1___default = /*#__PURE__*/__webpack_require__.n(node_path__WEBPACK_IMPORTED_MODULE_1__);
 /* harmony import */ var _constants_js__WEBPACK_IMPORTED_MODULE_2__ = __webpack_require__(/*! ../constants.js */ "./src/constants.ts");
-/* harmony import */ var _utils_js__WEBPACK_IMPORTED_MODULE_3__ = __webpack_require__(/*! ../utils.js */ "./src/utils.ts");
+/* harmony import */ var _services_zip_archive_js__WEBPACK_IMPORTED_MODULE_3__ = __webpack_require__(/*! ../services/zip-archive.js */ "./src/services/zip-archive.ts");
+/* harmony import */ var _utils_js__WEBPACK_IMPORTED_MODULE_4__ = __webpack_require__(/*! ../utils.js */ "./src/utils.ts");
+
 
 
 
@@ -2233,12 +2235,69 @@ function endRecord(count, cdSize, cdOffset) {
     h.writeUInt16LE(0, 20);
     return h;
 }
+/** 从请求体提取 ZIP 字节：兼容 multipart 解析后的文件字段与整包 base64 两种承载。 */
+function extractArchiveBytes(body) {
+    if (!body || typeof body !== 'object')
+        return null;
+    const b = body;
+    const candidate = b.avatar ?? b.archive ?? b.zip ?? b.file;
+    if (Buffer.isBuffer(candidate))
+        return candidate;
+    if (candidate instanceof Uint8Array)
+        return Buffer.from(candidate);
+    if (typeof candidate === 'string') {
+        const cleaned = candidate.replace(/^data:[^;]*;base64,/, '');
+        return cleaned ? Buffer.from(cleaned, 'base64') : null;
+    }
+    return null;
+}
+/** selection 兼容 JSON 字符串（multipart 字段）与对象（JSON body）两种形态。 */
+function parseRestoreSelection(raw) {
+    if (typeof raw === 'string') {
+        try {
+            const parsed = JSON.parse(raw);
+            return parsed && typeof parsed === 'object' ? parsed : {};
+        }
+        catch {
+            return {};
+        }
+    }
+    return raw && typeof raw === 'object' ? raw : {};
+}
+/** 判断归档条目相对路径归属哪个 selection 类目；未命中返回 null。 */
+function categoryOfEntry(rel) {
+    for (const [category, paths] of Object.entries(CATEGORY_PATHS)) {
+        for (const p of paths) {
+            if (rel === p || rel.startsWith(`${p}/`))
+                return category;
+        }
+    }
+    return null;
+}
+/** 单条目落盘；返回是否实际写入。路径穿越由 zip-archive 规范化 + 此处绝对路径校验双重拦截。 */
+async function writeRestoredEntry(rootDir, rel, bytes, mode) {
+    const abs = node_path__WEBPACK_IMPORTED_MODULE_1___default().resolve(rootDir, rel);
+    const rootAbs = node_path__WEBPACK_IMPORTED_MODULE_1___default().resolve(rootDir);
+    if (abs !== rootAbs && !abs.startsWith(`${rootAbs}${(node_path__WEBPACK_IMPORTED_MODULE_1___default().sep)}`)) {
+        throw new Error('Zip entry escapes user data root');
+    }
+    if (mode === 'merge') {
+        try {
+            if ((await node_fs_promises__WEBPACK_IMPORTED_MODULE_0___default().readFile(abs)).equals(bytes))
+                return false; // 内容相同 → 跳过
+        }
+        catch { /* 文件缺失或不可读 → 写入 */ }
+    }
+    await node_fs_promises__WEBPACK_IMPORTED_MODULE_0___default().mkdir(node_path__WEBPACK_IMPORTED_MODULE_1___default().dirname(abs), { recursive: true });
+    await node_fs_promises__WEBPACK_IMPORTED_MODULE_0___default().writeFile(abs, bytes);
+    return true;
+}
 function registerBackupRoutes(router, runtime, fail) {
     router.post('/host/st-backup', async (req, res) => {
         const extensionId = _constants_js__WEBPACK_IMPORTED_MODULE_2__.AUTHORITY_SDK_EXTENSION_ID;
         try {
-            const user = (0,_utils_js__WEBPACK_IMPORTED_MODULE_3__.getUserContext)(req);
-            await runtime.sessions.assertSession((0,_utils_js__WEBPACK_IMPORTED_MODULE_3__.getSessionToken)(req), user);
+            const user = (0,_utils_js__WEBPACK_IMPORTED_MODULE_4__.getUserContext)(req);
+            await runtime.sessions.assertSession((0,_utils_js__WEBPACK_IMPORTED_MODULE_4__.getSessionToken)(req), user);
             const selection = (req.body && typeof req.body.selection === 'object' && req.body.selection)
                 ? req.body.selection : {};
             const known = Object.keys(CATEGORY_PATHS);
@@ -2291,6 +2350,52 @@ function registerBackupRoutes(router, runtime, fail) {
             }
             res.write(endRecord(metas.length, cdSize, cdOffset));
             res.end();
+        }
+        catch (error) {
+            fail(runtime, req, res, extensionId, error);
+        }
+    });
+    // 对偶恢复端点：镜像 Luker restore-backup 契约（整包 multipart/base64 ZIP
+    // + 十类目 selection + mode merge/overwrite）。分片 uploads/chunks/finalize
+    // 协议留待后续迭代；本轮先交付整包解包与按类目落盘。
+    router.post('/host/st-restore', async (req, res) => {
+        const extensionId = _constants_js__WEBPACK_IMPORTED_MODULE_2__.AUTHORITY_SDK_EXTENSION_ID;
+        try {
+            const user = (0,_utils_js__WEBPACK_IMPORTED_MODULE_4__.getUserContext)(req);
+            await runtime.sessions.assertSession((0,_utils_js__WEBPACK_IMPORTED_MODULE_4__.getSessionToken)(req), user);
+            const body = req.body;
+            const archive = extractArchiveBytes(body);
+            if (!archive || archive.length === 0) {
+                res.status(400).json({ error: 'A ZIP archive is required for restore.', code: 'bad-request' });
+                return;
+            }
+            const selection = parseRestoreSelection(body?.selection);
+            const chosen = new Set(Object.keys(CATEGORY_PATHS).filter((k) => selection[k] === true));
+            if (chosen.size === 0) {
+                res.status(400).json({ error: 'At least one restore category must be selected.', code: 'bad-request' });
+                return;
+            }
+            const rawMode = String(body?.mode ?? 'merge').toLowerCase();
+            const mode = rawMode === 'overwrite' ? 'overwrite' : 'merge';
+            const rootDir = String(user.directories?.root ?? user.rootDir ?? '');
+            if (!rootDir) {
+                res.status(500).json({ error: 'Host user data root unavailable.', code: 'internal' });
+                return;
+            }
+            const entries = (0,_services_zip_archive_js__WEBPACK_IMPORTED_MODULE_3__.readZipArchive)(archive);
+            let restoredCount = 0;
+            let skippedCount = 0;
+            for (const [rel, bytes] of entries) {
+                if (!chosen.has(categoryOfEntry(rel) ?? '')) {
+                    skippedCount += 1; // 未勾选类目 → 跳过
+                    continue;
+                }
+                if (await writeRestoredEntry(rootDir, rel, bytes, mode))
+                    restoredCount += 1;
+                else
+                    skippedCount += 1;
+            }
+            res.status(200).json({ restoredCount, skippedCount, mode });
         }
         catch (error) {
             fail(runtime, req, res, extensionId, error);

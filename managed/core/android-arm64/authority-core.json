@@ -1,9 +1,9 @@
 {
   "managedBy": "authority",
-  "version": "1.6.8",
+  "version": "1.6.9",
   "platform": "android",
   "arch": "arm64",
   "binaryName": "authority-core",
-  "binarySha256": "cb152d28a2b3f3716d81ee788f2929e8922b4e3fd3ea74922f14909f8b1ad4de",
-  "builtAt": "2026-07-31T21:32:31.555Z"
+  "binarySha256": "800d909fd2a94282d8c894b7a03e59a9a77bb751e3a86df5f48c85fc1e0b1af0",
+  "builtAt": "2026-12-27T14:15:51.215Z"
 }

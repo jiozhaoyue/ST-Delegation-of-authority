@@ -1,10 +1,10 @@
 {
   "managedBy": "authority",
-  "version": "1.6.8",
+  "version": "1.6.9",
   "platform": "linux",
   "arch": "x64",
   "libc": "musl",
   "binaryName": "authority-core",
-  "binarySha256": "60a2cde1ca603e57ee1fa3f2688b79bb06e9e578b7643997586fb680ff644412",
-  "builtAt": "2026-07-31T21:32:56.039Z"
+  "binarySha256": "fd32d746955d01123398b55a14fc3d3f50349ae88b1d6eb47c6cf8262560a04c",
+  "builtAt": "2026-12-27T14:16:49.951Z"
 }
